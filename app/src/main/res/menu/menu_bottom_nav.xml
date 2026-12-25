@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/nav_route_tab" android:icon="@drawable/ic_nav_route" android:title="路线" />
+    <item android:id="@+id/nav_library_tab" android:icon="@drawable/ic_nav_library" android:title="路线库" />
+    <item android:id="@+id/nav_settings_tab" android:icon="@drawable/ic_nav_settings" android:title="设置" />
+</menu>

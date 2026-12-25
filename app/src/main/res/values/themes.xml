@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TrailGo" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorPrimaryContainer">@color/primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/on_primary_container</item>
+        <item name="colorSecondaryContainer">@color/secondary_container</item>
+        <item name="colorSurface">@color/white</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorOutline">@color/outline_soft</item>
+        <item name="android:colorAccent">@color/primary</item>
+        <item name="android:windowBackground">@color/surface_bg</item>
+        <item name="android:statusBarColor">@color/white</item>
+        <item name="android:navigationBarColor">@color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="materialButtonStyle">@style/Widget.TrailGo.Button</item>
+        <item name="chipStyle">@style/Widget.TrailGo.Chip</item>
+    </style>
+
+    <style name="Widget.TrailGo.Button" parent="Widget.Material3.Button">
+        <item name="cornerRadius">12dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:minHeight">44dp</item>
+    </style>
+
+    <style name="Widget.TrailGo.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="cornerRadius">12dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:minHeight">38dp</item>
+        <item name="strokeColor">@color/outline_soft</item>
+        <item name="android:textColor">@color/primary</item>
+    </style>
+
+    <style name="Widget.TrailGo.Chip" parent="Widget.Material3.Chip.Assist">
+        <item name="chipCornerRadius">10dp</item>
+        <item name="android:textSize">12.5sp</item>
+    </style>
+
+    <style name="Widget.TrailGo.Chip.Filter" parent="Widget.Material3.Chip.Filter">
+        <item name="chipCornerRadius">10dp</item>
+        <item name="android:textSize">12.5sp</item>
+    </style>
+</resources>
