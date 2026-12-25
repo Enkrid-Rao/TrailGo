@@ -216,6 +216,28 @@ public final class ShizukuHelper {
         });
     }
 
+    /** 通过 Shizuku 把本应用加入系统 Doze 白名单（deviceidle whitelist），降低后台被冻结的概率。 */
+    public static void whitelistKeepAlive(Context context, Callback cb) {
+        final String pkg = context.getPackageName();
+        sExecutor.execute(() -> {
+            try {
+                ExecResult r = execSync("cmd", "deviceidle", "whitelist", "+" + pkg);
+                if (r.exitCode != 0) {
+                    post(cb, false, "Doze 白名单执行失败：" + (r.stderr.isEmpty() ? r.stdout : r.stderr));
+                    return;
+                }
+                ExecResult check = execSync("cmd", "deviceidle", "whitelist");
+                if (check.stdout.contains(pkg)) {
+                    post(cb, true, "已加入系统 Doze 白名单（vivo 等机型仍需在电池设置允许后台耗电）");
+                } else {
+                    post(cb, false, "白名单命令已执行但未确认生效，请在电池设置中允许后台耗电");
+                }
+            } catch (Throwable t) {
+                post(cb, false, friendlyError(t));
+            }
+        });
+    }
+
     private static String friendlyError(Throwable t) {
         String msg = t.getMessage();
         if (msg == null) msg = t.toString();

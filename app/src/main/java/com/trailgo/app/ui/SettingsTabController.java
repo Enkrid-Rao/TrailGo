@@ -4,8 +4,10 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -39,11 +41,12 @@ public class SettingsTabController {
     private final SharedPreferences mPrefs;
     private boolean mBinding = false;
     private boolean mPendingMockGrantAfterPerm = false;
+    private boolean mPendingKeepAliveAfterPerm = false;
 
-    private TextView mTvLocStatus, mTvMockStatus, mTvShizukuStatus, mTvOverlayStatus;
+    private TextView mTvLocStatus, mTvMockStatus, mTvShizukuStatus, mTvOverlayStatus, mTvKeepAliveStatus;
     private TextInputEditText mEtAlt, mEtWalk, mEtRun, mEtBike;
     private SwitchMaterial mSwJoystick, mSwDrift, mSwFollow;
-    private Chip mInt100, mInt200, mInt500, mInt1000;
+    private Chip mInt20, mInt50, mInt100, mInt200;
 
     private final Shizuku.OnRequestPermissionResultListener mShizukuPermListener =
             new rikka.shizuku.Shizuku.OnRequestPermissionResultListener() {
@@ -55,11 +58,15 @@ public class SettingsTabController {
                             if (mPendingMockGrantAfterPerm) {
                                 mPendingMockGrantAfterPerm = false;
                                 runShizukuGrantMock();
+                            } else if (mPendingKeepAliveAfterPerm) {
+                                mPendingKeepAliveAfterPerm = false;
+                                runShizukuKeepAlive();
                             } else {
                                 mHost.showToast("Shizuku 权限已授权");
                             }
                         } else {
                             mPendingMockGrantAfterPerm = false;
+                            mPendingKeepAliveAfterPerm = false;
                             mHost.showToast("Shizuku 授权被拒绝，可在 Shizuku 应用中手动开启");
                         }
                     }
@@ -77,6 +84,7 @@ public class SettingsTabController {
         mTvMockStatus = root.findViewById(R.id.set_tv_mock_status);
         mTvShizukuStatus = root.findViewById(R.id.set_tv_shizuku_status);
         mTvOverlayStatus = root.findViewById(R.id.set_tv_overlay_status);
+        mTvKeepAliveStatus = root.findViewById(R.id.set_tv_keepalive_status);
 
         mEtAlt = root.findViewById(R.id.set_input_alt);
         mEtWalk = root.findViewById(R.id.set_input_walk);
@@ -87,10 +95,10 @@ public class SettingsTabController {
         mSwDrift = root.findViewById(R.id.set_switch_drift);
         mSwFollow = root.findViewById(R.id.set_switch_follow);
 
+        mInt20 = root.findViewById(R.id.set_int_20);
+        mInt50 = root.findViewById(R.id.set_int_50);
         mInt100 = root.findViewById(R.id.set_int_100);
         mInt200 = root.findViewById(R.id.set_int_200);
-        mInt500 = root.findViewById(R.id.set_int_500);
-        mInt1000 = root.findViewById(R.id.set_int_1000);
 
         ShizukuHelper.addPermissionListener(mShizukuPermListener);
         ShizukuHelper.addBinderListener(mBinderListener);
@@ -110,11 +118,16 @@ public class SettingsTabController {
         mSwDrift.setChecked(mPrefs.getBoolean("setting_fixed_drift", true));
         mSwFollow.setChecked(mPrefs.getBoolean("setting_auto_follow", true));
 
-        String interval = mPrefs.getString("setting_update_ms", "200");
+        String interval = mPrefs.getString("setting_update_ms", "50");
+        mInt20.setChecked("20".equals(interval));
+        mInt50.setChecked("50".equals(interval));
         mInt100.setChecked("100".equals(interval));
         mInt200.setChecked("200".equals(interval));
-        mInt500.setChecked("500".equals(interval));
-        mInt1000.setChecked("1000".equals(interval));
+        if (!mInt20.isChecked() && !mInt50.isChecked() && !mInt100.isChecked() && !mInt200.isChecked()) {
+            // 旧版本遗留值（如 500/1000）不在新档位内，回落到更快的默认 50ms
+            mInt50.setChecked(true);
+            mPrefs.edit().putString("setting_update_ms", "50").apply();
+        }
         mBinding = false;
 
         watchDecimal(mEtAlt, "setting_alt", 5.0, 8000.0);
@@ -139,17 +152,17 @@ public class SettingsTabController {
 
         View.OnClickListener intListener = v -> {
             if (mBinding) return;
-            String val = "200";
+            String val = "50";
             int id = v.getId();
-            if (id == R.id.set_int_100) val = "100";
-            else if (id == R.id.set_int_500) val = "500";
-            else if (id == R.id.set_int_1000) val = "1000";
+            if (id == R.id.set_int_20) val = "20";
+            else if (id == R.id.set_int_100) val = "100";
+            else if (id == R.id.set_int_200) val = "200";
             mPrefs.edit().putString("setting_update_ms", val).apply();
         };
+        mInt20.setOnClickListener(intListener);
+        mInt50.setOnClickListener(intListener);
         mInt100.setOnClickListener(intListener);
         mInt200.setOnClickListener(intListener);
-        mInt500.setOnClickListener(intListener);
-        mInt1000.setOnClickListener(intListener);
     }
 
     private void watchDecimal(TextInputEditText editText, String key, double min, double max) {
@@ -198,6 +211,9 @@ public class SettingsTabController {
         });
         mActivity.findViewById(R.id.set_btn_overlay).setOnClickListener(v -> openOverlaySettings());
         mActivity.findViewById(R.id.set_btn_clean_mock).setOnClickListener(v -> cleanResidualMock());
+        mActivity.findViewById(R.id.set_btn_battery_opt).setOnClickListener(v -> openBatteryOptimizationSettings());
+        mActivity.findViewById(R.id.set_btn_vivo_power).setOnClickListener(v -> openBackgroundPowerManager());
+        mActivity.findViewById(R.id.set_btn_shizuku_keepalive).setOnClickListener(v -> requestShizukuKeepAlive());
     }
 
     private void openOverlaySettings() {
@@ -207,6 +223,35 @@ public class SettingsTabController {
             mActivity.startActivity(intent);
         } catch (Exception e) {
             mHost.showToast("无法打开悬浮窗设置");
+        }
+    }
+
+    private void openBatteryOptimizationSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + mActivity.getPackageName()));
+            mActivity.startActivity(intent);
+        } catch (Exception e) {
+            try {
+                mActivity.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception ignored) {
+                mHost.showToast("无法打开电池优化设置，请手动在系统设置中允许后台运行");
+            }
+        }
+    }
+
+    private void openBackgroundPowerManager() {
+        try {
+            Intent intent = new Intent();
+            intent.setClassName("com.iqoo.powersaving",
+                    "com.iqoo.powersaving.activity.ExcessivePowerManagerActivity");
+            mActivity.startActivity(intent);
+        } catch (Exception e) {
+            try {
+                mActivity.startActivity(new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS));
+            } catch (Exception ignored) {
+                mHost.showToast("请手动打开 设置 → 电池 → 后台耗电管理 → 迹行 → 允许后台耗电");
+            }
         }
     }
 
@@ -227,6 +272,28 @@ public class SettingsTabController {
     private void runShizukuGrantMock() {
         mHost.showToast("正在通过 Shizuku 授权模拟位置…");
         ShizukuHelper.grantMockLocation(mActivity, (ok, msg) -> {
+            mHost.showToast(msg);
+            refreshStatus();
+        });
+    }
+
+    private void requestShizukuKeepAlive() {
+        if (!ShizukuHelper.isBinderAlive()) {
+            mHost.showToast("Shizuku 服务未运行，请先启动 Shizuku，或手动在电池设置中允许后台耗电");
+            return;
+        }
+        if (!ShizukuHelper.isPermissionGranted()) {
+            mPendingKeepAliveAfterPerm = true;
+            ShizukuHelper.requestPermission();
+            mHost.showToast("授权 Shizuku 后将自动加入 Doze 白名单");
+            return;
+        }
+        runShizukuKeepAlive();
+    }
+
+    private void runShizukuKeepAlive() {
+        mHost.showToast("正在通过 Shizuku 加入 Doze 白名单…");
+        ShizukuHelper.whitelistKeepAlive(mActivity, (ok, msg) -> {
             mHost.showToast(msg);
             refreshStatus();
         });
@@ -276,6 +343,18 @@ public class SettingsTabController {
         boolean overlay = Settings.canDrawOverlays(mActivity);
         mTvOverlayStatus.setText(overlay ? "已授权（不影响模拟，仅摇杆需要）" : "未授权（模拟运行不需要此权限）");
         mTvOverlayStatus.setTextColor(overlay ? 0xFF15803D : 0xFF475853);
+
+        boolean ignoringBatteryOpt = false;
+        try {
+            PowerManager pm = (PowerManager) mActivity.getSystemService(Context.POWER_SERVICE);
+            ignoringBatteryOpt = pm != null
+                    && pm.isIgnoringBatteryOptimizations(mActivity.getPackageName());
+        } catch (Exception ignored) {
+        }
+        mTvKeepAliveStatus.setText(ignoringBatteryOpt
+                ? "电池优化：已忽略（配合系统允许后台运行可防止后台冻结点位）"
+                : "电池优化：未忽略（建议点下方「忽略电池优化」）");
+        mTvKeepAliveStatus.setTextColor(ignoringBatteryOpt ? 0xFF15803D : 0xFFB45309);
     }
 
     public void release() {

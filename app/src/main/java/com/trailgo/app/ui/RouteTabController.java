@@ -126,7 +126,7 @@ public class RouteTabController {
     private final LinearLayout mPeekSetup, mPeekRunning;
     private final Chip mModeLoop, mModePingpong, mModeOnce;
     private final TextView mPeekSummary;
-    private final MaterialButton mBtnStartPeek, mBtnStopPeek;
+    private final MaterialButton mBtnStartPeek, mBtnStopPeek, mBtnExitPeek;
 
     private final TextView mRunTitle, mRunDistance, mRunPace, mRunElapsed, mRunEta, mRunEtaLabel;
     private final LinearProgressIndicator mRunProgress;
@@ -168,6 +168,8 @@ public class RouteTabController {
     private LatLng mLastSimBd = null;
     private float mLastSimBearing = 0f;
     private long mLastFollowMs = 0L;
+    private double mLastSimTraveled = 0.0;
+    private final Runnable mPushParamsRunnable = this::pushParamsToService;
 
     // 定位与搜索
     private LocationClient mLocationClient;
@@ -214,6 +216,7 @@ public class RouteTabController {
         mPeekSummary = root.findViewById(R.id.rt_peek_summary);
         mBtnStartPeek = root.findViewById(R.id.rt_btn_start_peek);
         mBtnStopPeek = root.findViewById(R.id.rt_btn_stop_peek);
+        mBtnExitPeek = root.findViewById(R.id.rt_btn_exit_peek);
 
         mRunTitle = root.findViewById(R.id.rt_run_title);
         mRunDistance = root.findViewById(R.id.rt_run_distance);
@@ -311,7 +314,7 @@ public class RouteTabController {
 
         mMap.setOnMapLongClickListener(point -> {
             if (mRunState != MockLocationService.STATE_NONE) {
-                mHost.showToast("模拟运行中，停止后才能编辑路线");
+                mHost.showToast("模拟进行中，编辑路线需先「彻底退出」（暂停仅可修改运动参数）");
                 return;
             }
             if (mControlBd.isEmpty()) {
@@ -349,6 +352,11 @@ public class RouteTabController {
             @Override
             public void onMarkerDragEnd(Marker marker) {
                 mIsDraggingMarker = false;
+                if (mRunState != MockLocationService.STATE_NONE) {
+                    mHost.showToast("模拟进行中不能移动控制点，请先彻底退出");
+                    redrawMapOverlays();
+                    return;
+                }
                 int idx = indexOfMarker(marker);
                 if (idx >= 0 && idx < mControlBd.size()) {
                     mControlBd.set(idx, marker.getPosition());
@@ -368,7 +376,7 @@ public class RouteTabController {
             return;
         }
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中，停止后才能修改路线");
+            mHost.showToast("模拟进行中，修改路线需先「彻底退出」（暂停仅可修改运动参数）");
             return;
         }
         addControlPoint(point);
@@ -651,7 +659,7 @@ public class RouteTabController {
 
     private void onRunModeChanged() {
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中不能切换运动模式");
+            mHost.showToast("模拟进行中不能切换运动模式，请先彻底退出");
             return;
         }
         if (mLoopLapMeters > 0 && mRunMode != RouteSimulator.MODE_LOOP) {
@@ -674,25 +682,75 @@ public class RouteTabController {
 
         double targetKm = parseDoubleSafe(mEtTargetKm.getText() != null ? mEtTargetKm.getText().toString() : "0", 0);
         if (targetKm <= 0) {
-            mTvEstTime.setText("目标为不限距离：一直按当前节奏跑，直到手动点击停止");
+            mTvEstTime.setText("目标为不限距离：一直按当前节奏跑，直到手动暂停或彻底退出");
         } else {
             // 按平均 95% 基础速度估算（考虑起步与偶发减速）
             double avgSpeed = speed * 0.94;
             double seconds = targetKm * 1000.0 / Math.max(0.2, avgSpeed);
             mTvEstTime.setText(String.format(Locale.US, "预计用时：约 %s", humanDuration(seconds)));
         }
+        maybePushParamsToService();
+    }
+
+    /** 仅在暂停/已完成（保持原位）状态下实时把运动参数同步给服务；运行中保持锁定。 */
+    private void maybePushParamsToService() {
+        if (mRunState != MockLocationService.STATE_PAUSED
+                && mRunState != MockLocationService.STATE_FINISHED_HOLD) {
+            return;
+        }
+        mMainHandler.removeCallbacks(mPushParamsRunnable);
+        mMainHandler.postDelayed(mPushParamsRunnable, 200);
+    }
+
+    private void pushParamsToService() {
+        if (mRunState != MockLocationService.STATE_PAUSED
+                && mRunState != MockLocationService.STATE_FINISHED_HOLD) {
+            return;
+        }
+        try {
+            double targetKm = parseDoubleSafe(mEtTargetKm.getText().toString(), 3.0);
+            if (targetKm < 0 || targetKm > 1000.0) {
+                return;
+            }
+            Intent intent = new Intent(mActivity, MockLocationService.class);
+            intent.setAction(MockLocationService.ACTION_UPDATE_PARAMS);
+            putRouteParamExtras(intent, targetKm);
+            mActivity.startService(intent);
+            saveRouteParamPrefs(targetKm);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void putRouteParamExtras(Intent intent, double targetKm) {
+        double speed = mSliderSpeed.getValue();
+        double paceJitter = mSliderPaceJitter.getValue() / 100.0;
+        double routeJitter = mSliderRouteJitter.getValue();
+        intent.putExtra(MockLocationService.EXTRA_TARGET_M, targetKm * 1000.0);
+        intent.putExtra(MockLocationService.EXTRA_BASE_SPEED, speed);
+        intent.putExtra(MockLocationService.EXTRA_PACE_JITTER, paceJitter);
+        intent.putExtra(MockLocationService.EXTRA_ROUTE_JITTER, routeJitter);
+    }
+
+    private void saveRouteParamPrefs(double targetKm) {
+        mPrefs.edit()
+                .putString("last_target_km", trimNum(targetKm))
+                .putString("last_speed", String.valueOf(mSliderSpeed.getValue()))
+                .putString("last_pace_jitter", String.valueOf(mSliderPaceJitter.getValue()))
+                .putString("last_route_jitter", String.valueOf(mSliderRouteJitter.getValue()))
+                .apply();
     }
 
     private void initButtons() {
         mBtnStartPeek.setOnClickListener(v -> startSimulation());
-        mBtnStopPeek.setOnClickListener(v -> stopSimulation());
+        mBtnStopPeek.setOnClickListener(v -> onPauseResumeClicked());
+        mBtnExitPeek.setOnClickListener(v -> confirmFullExit());
 
         mBtnStadium.setOnClickListener(v -> showStadiumDialog());
         mBtnImportGpx.setOnClickListener(v -> mHost.onImportGpxRequested());
 
         mBtnUndo.setOnClickListener(v -> {
             if (mRunState != MockLocationService.STATE_NONE) {
-                mHost.showToast("模拟运行中不能编辑");
+                mHost.showToast("模拟进行中不能编辑路线，请先彻底退出");
                 return;
             }
             if (!mControlBd.isEmpty()) {
@@ -703,7 +761,7 @@ public class RouteTabController {
 
         mBtnReverse.setOnClickListener(v -> {
             if (mRunState != MockLocationService.STATE_NONE) {
-                mHost.showToast("模拟运行中不能编辑");
+                mHost.showToast("模拟进行中不能编辑路线，请先彻底退出");
                 return;
             }
             if (mControlBd.size() < 2) {
@@ -721,7 +779,7 @@ public class RouteTabController {
         mBtnPointList.setOnClickListener(v -> showPointListDialog());
         mBtnClear.setOnClickListener(v -> {
             if (mRunState != MockLocationService.STATE_NONE) {
-                mHost.showToast("模拟运行中不能清空路线");
+                mHost.showToast("模拟进行中不能清空路线，请先彻底退出");
                 return;
             }
             if (mControlBd.isEmpty() && mTrackWgs.isEmpty()) {
@@ -939,7 +997,7 @@ public class RouteTabController {
             Marker m = (Marker) mMap.addOverlay(new MarkerOptions()
                     .position(mControlBd.get(i))
                     .icon(icon)
-                    .draggable(true)
+                    .draggable(mRunState == MockLocationService.STATE_NONE)
                     .anchor(0.5f, 0.5f));
             m.setTitle(String.valueOf(i));
             mControlMarkers.add(m);
@@ -1081,7 +1139,7 @@ public class RouteTabController {
 
     private void showStadiumDialog() {
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中，请先停止模拟");
+            mHost.showToast("模拟进行中，生成新路线前请先彻底退出当前模拟");
             return;
         }
         LinearLayout box = new LinearLayout(mActivity);
@@ -1264,7 +1322,7 @@ public class RouteTabController {
                 .setView(container)
                 .setPositiveButton("应用修改", (d, which) -> {
                     if (mRunState != MockLocationService.STATE_NONE) {
-                        mHost.showToast("模拟运行中，修改未应用");
+                        mHost.showToast("模拟进行中，请先彻底退出当前模拟");
                         return;
                     }
                     mControlBd.clear();
@@ -1277,7 +1335,7 @@ public class RouteTabController {
 
     private void saveCurrentRouteDialog() {
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中，停止后再保存当前参数");
+            mHost.showToast("模拟进行中，请先彻底退出当前模拟再保存预设");
             return;
         }
         if (mTrackWgs.size() < 2) {
@@ -1353,7 +1411,7 @@ public class RouteTabController {
     public void loadPreset(PresetStore.RoutePreset p, boolean autoStart) {
         if (p == null) return;
         if (mRunState != MockLocationService.STATE_NONE && !autoStart) {
-            mHost.showToast("模拟运行中，载入新路线前请先停止模拟");
+            mHost.showToast("模拟进行中，载入新路线前请先彻底退出当前模拟");
             return;
         }
         mControlBd.clear();
@@ -1392,7 +1450,7 @@ public class RouteTabController {
         fitRouteBounds();
 
         if (autoStart) {
-            startSimulation();
+            startSimulationInternal(true);
         } else {
             mHost.showToast("已载入路线「" + p.name + "」，可点开始模拟或继续编辑");
         }
@@ -1400,7 +1458,7 @@ public class RouteTabController {
 
     public void handleImportedGpx(List<CoordPoint> wgsPoints, String name) {
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中，请先停止当前模拟再导入 GPX");
+            mHost.showToast("模拟进行中，请先彻底退出当前模拟再导入 GPX");
             return;
         }
         mTrackWgs.clear();
@@ -1433,7 +1491,7 @@ public class RouteTabController {
 
     public void addSavedPointToRoute(PresetStore.SavedPoint sp) {
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中不能添加控制点");
+            mHost.showToast("模拟进行中不能添加控制点，请先彻底退出");
             return;
         }
         mActivity.selectRouteTab();
@@ -1449,7 +1507,7 @@ public class RouteTabController {
 
     public void newBlankRoute() {
         if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟运行中，请先停止当前模拟再新建");
+            mHost.showToast("模拟进行中，请先彻底退出当前模拟再新建");
             return;
         }
         clearRoute();
@@ -1479,15 +1537,9 @@ public class RouteTabController {
     public void startPresetFromLibrary(PresetStore.RoutePreset p) {
         if (mRunState != MockLocationService.STATE_NONE) {
             new MaterialAlertDialogBuilder(mActivity)
-                    .setTitle("已有模拟正在运行")
-                    .setMessage("是否停止当前模拟，并按预设「" + p.name + "」重新开始？")
-                    .setPositiveButton("停止并重新开始", (d, which) -> {
-                        stopServiceDirect();
-                        mMainHandler.postDelayed(() -> {
-                            mRunState = MockLocationService.STATE_NONE;
-                            loadPreset(p, true);
-                        }, 450);
-                    })
+                    .setTitle("已有模拟正在进行")
+                    .setMessage("将结束当前模拟并按预设「" + p.name + "」从新路线起点开始（位置会切换到新路线起点）。\n只是想修改配速/目标后接着跑，请先在路线页暂停。")
+                    .setPositiveButton("结束当前并从头开始", (d, which) -> loadPreset(p, true))
                     .setNegativeButton("取消", null)
                     .show();
         } else {
@@ -1498,8 +1550,20 @@ public class RouteTabController {
     // ========================= 启动 / 停止模拟 =========================
 
     public void startSimulation() {
-        if (mRunState != MockLocationService.STATE_NONE) {
-            mHost.showToast("模拟已在运行中，如需修改请先点停止");
+        startSimulationInternal(false);
+    }
+
+    /**
+     * @param restartSession true 表示用户已明确同意放弃当前会话、直接从新路线起点开始
+     */
+    private void startSimulationInternal(boolean restartSession) {
+        if (!restartSession && mRunState != MockLocationService.STATE_NONE) {
+            if (mRunState == MockLocationService.STATE_PAUSED
+                    || mRunState == MockLocationService.STATE_FINISHED_HOLD) {
+                resumeSimulation();
+            } else {
+                mHost.showToast("模拟正在运行中，请先点「暂停模拟」再修改参数");
+            }
             return;
         }
 
@@ -1525,7 +1589,7 @@ public class RouteTabController {
         final double routeJitter = mSliderRouteJitter.getValue();
 
         mHost.ensureMockPermissionThen(() -> {
-            if (mRunState != MockLocationService.STATE_NONE) return;
+            if (!restartSession && mRunState != MockLocationService.STATE_NONE) return;
             try {
                 // 打包 WGS84 轨迹为 JSON（限制最大 3000 点，保证 Intent 体积安全）
                 JSONArray arr = new JSONArray();
@@ -1553,12 +1617,7 @@ public class RouteTabController {
                 intent.putExtra(MockLocationService.EXTRA_ALT, alt);
                 mActivity.startForegroundService(intent);
 
-                mPrefs.edit()
-                        .putString("last_target_km", trimNum(targetKm))
-                        .putString("last_speed", String.valueOf(speed))
-                        .putString("last_pace_jitter", String.valueOf(mSliderPaceJitter.getValue()))
-                        .putString("last_route_jitter", String.valueOf(mSliderRouteJitter.getValue()))
-                        .apply();
+                saveRouteParamPrefs(targetKm);
 
                 mTraveledTrail.clear();
                 if (mTraveledPolyline != null) {
@@ -1574,9 +1633,85 @@ public class RouteTabController {
         });
     }
 
-    public void stopSimulation() {
+    private void onPauseResumeClicked() {
+        if (mRunState == MockLocationService.STATE_ROUTE) {
+            pauseSimulation();
+        } else if (mRunState == MockLocationService.STATE_PAUSED
+                || mRunState == MockLocationService.STATE_FINISHED_HOLD) {
+            resumeSimulation();
+        }
+    }
+
+    private void pauseSimulation() {
+        if (mRunState != MockLocationService.STATE_ROUTE) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(mActivity, MockLocationService.class);
+            intent.setAction(MockLocationService.ACTION_PAUSE);
+            mActivity.startService(intent);
+            mHost.showToast("已暂停：位置保持在当前点，可修改参数后点「继续模拟」");
+            mSheetBehavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+        } catch (Exception e) {
+            mHost.showToast("暂停失败：" + e.getMessage());
+        }
+    }
+
+    private void resumeSimulation() {
+        if (mRunState != MockLocationService.STATE_PAUSED
+                && mRunState != MockLocationService.STATE_FINISHED_HOLD) {
+            return;
+        }
+        final double targetKm = parseDoubleSafe(mEtTargetKm.getText().toString(), 3.0);
+        if (targetKm < 0 || targetKm > 1000.0) {
+            mHost.showToast("目标距离需在 0 ~ 1000 km 之间");
+            return;
+        }
+        if (mRunState == MockLocationService.STATE_FINISHED_HOLD) {
+            double targetM = targetKm * 1000.0;
+            if (targetM > 0 && targetM <= mLastSimTraveled + 1e-6) {
+                mHost.showToast("当前目标已达成，请调大目标公里数（或填 0 不限）后再继续");
+                return;
+            }
+            if (mRunMode == RouteSimulator.MODE_ONCE
+                    && mLastSimTraveled >= computeCurrentRouteLengthM() - 1.0) {
+                mHost.showToast("单次跑已到路线终点，请彻底退出后重新开始");
+                return;
+            }
+        }
+        try {
+            Intent intent = new Intent(mActivity, MockLocationService.class);
+            intent.setAction(MockLocationService.ACTION_RESUME);
+            putRouteParamExtras(intent, targetKm);
+            mActivity.startService(intent);
+            saveRouteParamPrefs(targetKm);
+            mHost.showToast("已从当前位置继续模拟");
+            collapseSheet();
+        } catch (Exception e) {
+            mHost.showToast("继续模拟失败：" + e.getMessage());
+        }
+    }
+
+    private void confirmFullExit() {
+        if (mRunState == MockLocationService.STATE_NONE) {
+            return;
+        }
+        new MaterialAlertDialogBuilder(mActivity)
+                .setTitle("彻底退出模拟")
+                .setMessage("将停止模拟并恢复真实定位，当前模拟进度不会保留。\n如果只是想修改配速/目标后接着跑，请点「暂停模拟」。")
+                .setPositiveButton("彻底退出", (d, which) -> fullExitSimulation())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void fullExitSimulation() {
         stopServiceDirect();
-        mHost.showToast("正在停止模拟并恢复真实定位…");
+        mHost.showToast("已彻底退出，恢复真实定位");
+    }
+
+    public void stopSimulation() {
+        // 保留旧接口：语义为彻底退出并恢复真实定位
+        confirmFullExit();
     }
 
     private void stopServiceDirect() {
@@ -1599,20 +1734,24 @@ public class RouteTabController {
         MockLocationService svc = MockLocationService.getInstance();
         if (svc != null && MockLocationService.isRunning()) {
             mRunState = svc.getState();
-            if (mRunState == MockLocationService.STATE_FINISHED_HOLD) {
-                mRunState = MockLocationService.STATE_FINISHED_HOLD;
-            }
             double[] bd = GeoMath.wgs2bd(svc.getCurLngWgs(), svc.getCurLatWgs());
             mLastSimBd = new LatLng(bd[1], bd[0]);
+            applyRunStateUi();
+            if (mRunState == MockLocationService.STATE_ROUTE
+                    || mRunState == MockLocationService.STATE_PAUSED
+                    || mRunState == MockLocationService.STATE_FINISHED_HOLD) {
+                updateRunningDashboard(svc.getTraveledM(), svc.getTargetM(), svc.getSpeedMps(),
+                        svc.getElapsedMs(), svc.getLapsDone(), svc.getRunMode(),
+                        mRunState == MockLocationService.STATE_FINISHED_HOLD);
+            }
         } else {
             mRunState = MockLocationService.STATE_NONE;
+            applyRunStateUi();
         }
-        applyRunStateUi();
     }
 
     public void onServiceState(Intent intent) {
         int state = intent.getIntExtra(MockLocationService.B_STATE, MockLocationService.STATE_NONE);
-        mRunState = state;
         if (state != MockLocationService.STATE_NONE) {
             double lat = intent.getDoubleExtra(MockLocationService.B_LAT, 0);
             double lng = intent.getDoubleExtra(MockLocationService.B_LNG, 0);
@@ -1626,7 +1765,7 @@ public class RouteTabController {
                 mHost.showToast("定点模拟已启动");
             }
         }
-        applyRunStateUi();
+        applyServiceState(state);
     }
 
     public void onServiceProgress(Intent intent) {
@@ -1640,15 +1779,13 @@ public class RouteTabController {
             mLastSimBearing = bearing;
         }
 
-        if (mRunState != state && state == MockLocationService.STATE_FINISHED_HOLD) {
-            mRunState = state;
-            applyRunStateUi();
-        } else if (mRunState == MockLocationService.STATE_NONE && state != MockLocationService.STATE_NONE) {
-            mRunState = state;
-            applyRunStateUi();
+        if (mRunState != state) {
+            applyServiceState(state);
         }
 
-        if (state == MockLocationService.STATE_ROUTE || state == MockLocationService.STATE_FINISHED_HOLD) {
+        if (state == MockLocationService.STATE_ROUTE
+                || state == MockLocationService.STATE_PAUSED
+                || state == MockLocationService.STATE_FINISHED_HOLD) {
             updateRunningDashboard(
                     intent.getDoubleExtra(MockLocationService.B_TRAVELED, 0),
                     intent.getDoubleExtra(MockLocationService.B_TARGET, 0),
@@ -1662,6 +1799,17 @@ public class RouteTabController {
         updateSimMarkerAndFollow();
     }
 
+    private void applyServiceState(int newState) {
+        int oldState = mRunState;
+        mRunState = newState;
+        applyRunStateUi();
+        if (newState == MockLocationService.STATE_PAUSED
+                && oldState != MockLocationService.STATE_PAUSED) {
+            mSheetBehavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+            mMainHandler.postDelayed(this::updateSheetPeekHeight, 120);
+        }
+    }
+
     private void updateSimMarkerAndFollow() {
         if (mLastSimBd == null) return;
         if (mSimPositionMarker == null) {
@@ -1672,10 +1820,18 @@ public class RouteTabController {
             mSimPositionMarker.setRotate(mLastSimBearing);
         }
 
-        // 已走轨迹线
-        mTraveledTrail.add(mLastSimBd);
-        if (mTraveledTrail.size() > 4000) {
-            mTraveledTrail.remove(0);
+        // 已走轨迹线（暂停/保持时避免重复堆叠同一个点）
+        boolean shouldAppend = mTraveledTrail.isEmpty();
+        if (!shouldAppend) {
+            LatLng last = mTraveledTrail.get(mTraveledTrail.size() - 1);
+            shouldAppend = GeoMath.distanceMeters(last.latitude, last.longitude,
+                    mLastSimBd.latitude, mLastSimBd.longitude) > 0.02;
+        }
+        if (shouldAppend) {
+            mTraveledTrail.add(mLastSimBd);
+            if (mTraveledTrail.size() > 4000) {
+                mTraveledTrail.remove(0);
+            }
         }
         if (mTraveledTrail.size() >= 2) {
             if (mTraveledPolyline == null) {
@@ -1696,26 +1852,57 @@ public class RouteTabController {
     }
 
     private void applyRunStateUi() {
-        boolean runningOrHolding = (mRunState != MockLocationService.STATE_NONE);
-        mPeekSetup.setVisibility(runningOrHolding ? View.GONE : View.VISIBLE);
-        mPeekRunning.setVisibility(runningOrHolding ? View.VISIBLE : View.GONE);
+        boolean active = (mRunState != MockLocationService.STATE_NONE);
+        boolean paused = mRunState == MockLocationService.STATE_PAUSED;
+        boolean finished = mRunState == MockLocationService.STATE_FINISHED_HOLD;
+        mPeekSetup.setVisibility(active ? View.GONE : View.VISIBLE);
+        mPeekRunning.setVisibility(active ? View.VISIBLE : View.GONE);
 
-        // 运行中锁定参数与控制点编辑
-        mParamsLockHint.setVisibility(runningOrHolding ? View.VISIBLE : View.GONE);
-        setChildrenEnabled(mParamsContainer(), !runningOrHolding);
-        mParamsContainer().setAlpha(runningOrHolding ? 0.55f : 1.0f);
-        mBtnUndo.setEnabled(!runningOrHolding);
-        mBtnReverse.setEnabled(!runningOrHolding);
-        mBtnClear.setEnabled(!runningOrHolding);
-        mBtnSave.setEnabled(!runningOrHolding);
-        mBtnStadium.setEnabled(!runningOrHolding);
-        mChipRoadSnap.setEnabled(!runningOrHolding);
+        // 运行中锁定参数；暂停或已完成时允许修改配速/目标/抖动，路线与控制点仍需彻底退出后编辑
+        mParamsLockHint.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (paused) {
+            mParamsLockHint.setText("已暂停 · 可改配速/目标/抖动，点「继续模拟」接着跑");
+        } else if (finished) {
+            mParamsLockHint.setText("已完成 · 调大目标后可点「继续模拟」");
+        } else {
+            mParamsLockHint.setText("运行中锁定，点「暂停模拟」后可修改");
+        }
+        boolean paramsEditable = !active || paused || finished;
+        setChildrenEnabled(mParamsContainer(), paramsEditable);
+        mParamsContainer().setAlpha(paramsEditable ? 1.0f : 0.55f);
+        boolean routeEditable = !active;
+        mBtnUndo.setEnabled(routeEditable);
+        mBtnReverse.setEnabled(routeEditable);
+        mBtnClear.setEnabled(routeEditable);
+        mBtnSave.setEnabled(routeEditable);
+        mBtnStadium.setEnabled(routeEditable);
+        mChipRoadSnap.setEnabled(routeEditable);
+
+        if (mRunState == MockLocationService.STATE_ROUTE) {
+            mBtnStopPeek.setText("暂停模拟");
+            mBtnStopPeek.setIconResource(R.drawable.ic_pause);
+            mBtnStopPeek.setTextColor(0xFF0E6F63);
+            mBtnStopPeek.setIconTintResource(R.color.primary);
+            mBtnStopPeek.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF9CCBC3));
+        } else if (paused || finished) {
+            mBtnStopPeek.setText("继续模拟");
+            mBtnStopPeek.setIconResource(R.drawable.ic_play);
+            mBtnStopPeek.setTextColor(0xFF0E6F63);
+            mBtnStopPeek.setIconTintResource(R.color.primary);
+            mBtnStopPeek.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF9CCBC3));
+        }
+        mBtnExitPeek.setVisibility(active ? View.VISIBLE : View.GONE);
 
         if (mRunState == MockLocationService.STATE_FINISHED_HOLD) {
             mRunTitle.setText("已完成 · 位置保持在终点");
             mRunTitle.setTextColor(0xFF15803D);
-            mRunEtaLabel.setText("剩余距离");
-            mRunEta.setText("0.00 km");
+            mRunEtaLabel.setText("完成提示");
+            mRunEta.setText("彻底退出恢复定位");
+        } else if (mRunState == MockLocationService.STATE_PAUSED) {
+            mRunTitle.setText("已暂停 · 位置保持在当前点");
+            mRunTitle.setTextColor(0xFFB45309);
+            mRunEtaLabel.setText("状态");
+            mRunEta.setText("可改参数后继续");
         } else if (mRunState == MockLocationService.STATE_ROUTE) {
             mRunTitle.setText(modeName(mRunMode) + "进行中");
             mRunTitle.setTextColor(0xFF0E6F63);
@@ -1724,9 +1911,7 @@ public class RouteTabController {
 
         updateSheetPeekHeight();
         updatePeekSummaryText();
-        if (runningOrHolding) {
-            collapseSheet();
-        } else {
+        if (!active) {
             // 服务停止时移除模拟位置标记与轨迹线，避免误以为还在模拟
             if (mSimPositionMarker != null) {
                 mSimPositionMarker.remove();
@@ -1738,6 +1923,7 @@ public class RouteTabController {
             }
             mTraveledTrail.clear();
             mLastSimBd = null;
+            mLastSimTraveled = 0.0;
             redrawMapOverlays();
         }
     }
@@ -1758,12 +1944,17 @@ public class RouteTabController {
 
     private void updateRunningDashboard(double traveled, double target, double speed,
                                         long elapsedMs, double laps, int runMode, boolean finished) {
+        mLastSimTraveled = traveled;
         String unit = runMode == RouteSimulator.MODE_LOOP ? "圈" : "趟";
         double lapVal = runMode == RouteSimulator.MODE_LOOP ? laps : laps;
         String modeLabel = modeName(runMode);
+        boolean paused = (mRunState == MockLocationService.STATE_PAUSED);
         if (finished) {
             mRunTitle.setText(modeLabel + "已完成 · 停在终点");
             mRunTitle.setTextColor(0xFF15803D);
+        } else if (paused) {
+            mRunTitle.setText(modeLabel + "已暂停 · 位置保持在当前点");
+            mRunTitle.setTextColor(0xFFB45309);
         } else {
             mRunTitle.setText(String.format(Locale.US, "%s中 · 已走 %.2f %s", modeLabel, lapVal, unit));
             mRunTitle.setTextColor(0xFF0E6F63);
@@ -1779,12 +1970,15 @@ public class RouteTabController {
             mRunProgress.setVisibility(View.GONE);
         }
 
-        mRunPace.setText(finished ? "已停步" : paceString(speed));
+        mRunPace.setText(finished ? "已停步" : paused ? "已暂停" : paceString(speed));
         mRunElapsed.setText(formatHMS(elapsedMs / 1000.0));
 
         if (finished) {
             mRunEtaLabel.setText("完成提示");
-            mRunEta.setText("点停止恢复定位");
+            mRunEta.setText("彻底退出可恢复定位");
+        } else if (paused) {
+            mRunEtaLabel.setText("状态");
+            mRunEta.setText("可改参数后继续");
         } else if (target > 0) {
             mRunEtaLabel.setText("预计剩余");
             double remainM = Math.max(0, target - traveled);
@@ -1792,7 +1986,7 @@ public class RouteTabController {
             mRunEta.setText(humanDuration(remainM / Math.max(0.2, avgSpeed)));
         } else {
             mRunEtaLabel.setText("目标");
-            mRunEta.setText("手动停止");
+            mRunEta.setText("暂停或彻底退出");
         }
     }
 
@@ -2020,7 +2214,7 @@ public class RouteTabController {
                     addControlPoint(item.pt);
                     mHost.showToast("已添加「" + item.name + "」为控制点");
                 } else {
-                    mHost.showToast("已定位到「" + item.name + "」（模拟运行中未修改路线）");
+                    mHost.showToast("已定位到「" + item.name + "」（模拟进行中未修改路线）");
                 }
             });
             holder.itemView.setOnLongClickListener(v -> {

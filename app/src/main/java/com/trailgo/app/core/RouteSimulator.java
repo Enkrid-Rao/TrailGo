@@ -34,10 +34,11 @@ public final class RouteSimulator {
     private final Track mTrack;
     private final double mLength;
     private final int mMode;
-    private final double mTargetM;
-    private final double mBaseSpeed;
-    private final double mPaceJitter;
-    private final double mRouteJitter;
+    private double mTargetM;
+    private double mBaseSpeed;
+    private double mPaceJitter;
+    private double mRouteJitter;
+    private double mActiveRouteJitter;
     private final Random mRandom;
 
     // 连续相位偏移（避免每次轨迹完全一样）
@@ -83,6 +84,7 @@ public final class RouteSimulator {
         this.mBaseSpeed = baseSpeedMps;
         this.mPaceJitter = Math.max(0.0, paceJitterFraction);
         this.mRouteJitter = Math.max(0.0, routeJitterMeters);
+        this.mActiveRouteJitter = this.mRouteJitter;
         this.mRandom = new Random(seed);
 
         mPhase1 = mRandom.nextDouble() * 2 * Math.PI;
@@ -137,6 +139,51 @@ public final class RouteSimulator {
         return r;
     }
 
+    /** 暂停期间修改运动参数：保留当前弧长位置、方向、里程、已用时间与噪声状态，绝不重置位置。 */
+    public void updateParameters(double targetMeters, double baseSpeedMps,
+                                 double paceJitterFraction, double routeJitterMeters) {
+        if (baseSpeedMps <= 0) {
+            throw new IllegalArgumentException("base speed must be positive");
+        }
+        if (targetMeters < 0) {
+            targetMeters = 0;
+        }
+        this.mTargetM = targetMeters;
+        this.mBaseSpeed = baseSpeedMps;
+        this.mPaceJitter = Math.max(0.0, paceJitterFraction);
+        this.mRouteJitter = Math.max(0.0, routeJitterMeters);
+
+        // 重新判定完成状态：完成后调大目标可继续；调小到已走里程以内则立即完成。
+        boolean reachedOnceEnd = (mMode == MODE_ONCE && mS >= mLength - 1e-6);
+        boolean reachedTarget = (mTargetM > 0 && mTraveled >= mTargetM - 1e-6);
+        if (reachedOnceEnd || reachedTarget) {
+            mFinished = true;
+            mLastSpeed = 0.0;
+        } else {
+            mFinished = false;
+        }
+    }
+
+    public double getTargetM() {
+        return mTargetM;
+    }
+
+    public double getBaseSpeed() {
+        return mBaseSpeed;
+    }
+
+    public double getPaceJitter() {
+        return mPaceJitter;
+    }
+
+    public double getRouteJitter() {
+        return mRouteJitter;
+    }
+
+    public boolean isFinished() {
+        return mFinished;
+    }
+
     /**
      * 推进模拟。
      *
@@ -148,6 +195,15 @@ public final class RouteSimulator {
         }
         double dt = Math.min(dtSeconds, 0.5);
         mElapsed += dt;
+
+        // 路线横向抖动幅度变化时平滑过渡，避免参数修改造成位置横向跳变
+        if (mActiveRouteJitter != mRouteJitter) {
+            double k = 1.0 - Math.exp(-dt / 5.0);
+            mActiveRouteJitter += (mRouteJitter - mActiveRouteJitter) * k;
+            if (Math.abs(mRouteJitter - mActiveRouteJitter) < 1e-4) {
+                mActiveRouteJitter = mRouteJitter;
+            }
+        }
 
         // ---- 1. 配速抖动（平滑 OU 噪声 + 偶发短暂减速） ----
         double paceFactor = 1.0;
@@ -286,7 +342,7 @@ public final class RouteSimulator {
 
     /** 横向偏移函数：对闭环路径严格满足 off(L) == off(0)，跨圈不跳变。 */
     private double lateralOffset(double s) {
-        if (mRouteJitter <= 0.0) {
+        if (mActiveRouteJitter <= 0.0) {
             return 0.0;
         }
         if (mMode == MODE_LOOP || mTrack.isClosed()) {
@@ -294,11 +350,11 @@ public final class RouteSimulator {
             double periodic = 0.50 * Math.sin(2 * Math.PI * mK1 * u + mPhase1)
                     + 0.30 * Math.sin(2 * Math.PI * mK2 * u + mPhase2)
                     + 0.20 * Math.sin(2 * Math.PI * mK3 * u + mPhase3);
-            return mRouteJitter * (periodic + 0.18 * mWobbleNoise);
+            return mActiveRouteJitter * (periodic + 0.18 * mWobbleNoise);
         } else {
             double wave = 0.55 * Math.sin(s / 26.0 + mPhase1)
                     + 0.30 * Math.sin(s / 11.0 + mPhase2);
-            return mRouteJitter * (wave + 0.25 * mWobbleNoise);
+            return mActiveRouteJitter * (wave + 0.25 * mWobbleNoise);
         }
     }
 

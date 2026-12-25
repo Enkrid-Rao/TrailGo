@@ -278,6 +278,94 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:text="后台保活"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/set_tv_keepalive_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="电池优化：检测中…"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="手机系统在后台冻结应用会导致位置停止更新。请允许迹行忽略电池优化；vivo / iQOO 手机还需在「设置 → 电池 → 后台耗电管理 → 迹行」选择「允许后台耗电」。"
+                    android:textColor="@color/text_hint"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/set_btn_battery_opt"
+                        style="@style/Widget.TrailGo.Button.Outlined"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="忽略电池优化"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/set_btn_vivo_power"
+                        style="@style/Widget.TrailGo.Button.Outlined"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="后台耗电管理"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/set_btn_shizuku_keepalive"
+                    style="@style/Widget.TrailGo.Button.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:maxLines="1"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="Shizuku 一键加入 Doze 白名单"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            app:cardBackgroundColor="@color/white"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/outline_soft"
+            app:strokeWidth="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:layout_marginBottom="8dp"
                     android:text="模拟运行参数"
                     android:textColor="@color/text_primary"
@@ -314,6 +402,31 @@
                     app:selectionRequired="true"
                     app:singleLine="true"
                     app:singleSelection="true"><com.google.android.material.chip.Chip
+                        android:id="@+id/set_int_20"
+                        style="@style/Widget.TrailGo.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:chipBackgroundColor="@color/chip_bg_selector"
+                    app:chipStrokeColor="@color/chip_stroke_selector"
+                    app:chipStrokeWidth="1dp"
+                    android:textColor="@color/chip_text_selector"
+                        android:text="20 ms"
+                        android:checkable="true"
+                    />
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/set_int_50"
+                        style="@style/Widget.TrailGo.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:chipBackgroundColor="@color/chip_bg_selector"
+                    app:chipStrokeColor="@color/chip_stroke_selector"
+                    app:chipStrokeWidth="1dp"
+                    android:textColor="@color/chip_text_selector"
+                        android:text="50 ms"
+                        android:checkable="true"
+                        android:checked="true"
+                    />
+                    <com.google.android.material.chip.Chip
                         android:id="@+id/set_int_100"
                         style="@style/Widget.TrailGo.Chip.Filter"
                     android:layout_width="wrap_content"
@@ -335,31 +448,6 @@
                     app:chipStrokeWidth="1dp"
                     android:textColor="@color/chip_text_selector"
                         android:text="200 ms"
-                        android:checkable="true"
-                        android:checked="true"
-                    />
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/set_int_500"
-                        style="@style/Widget.TrailGo.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    app:chipBackgroundColor="@color/chip_bg_selector"
-                    app:chipStrokeColor="@color/chip_stroke_selector"
-                    app:chipStrokeWidth="1dp"
-                    android:textColor="@color/chip_text_selector"
-                        android:text="500 ms"
-                        android:checkable="true"
-                    />
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/set_int_1000"
-                        style="@style/Widget.TrailGo.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    app:chipBackgroundColor="@color/chip_bg_selector"
-                    app:chipStrokeColor="@color/chip_stroke_selector"
-                    app:chipStrokeWidth="1dp"
-                    android:textColor="@color/chip_text_selector"
-                        android:text="1000 ms"
                         android:checkable="true"
                     />
                 </com.google.android.material.chip.ChipGroup>
@@ -494,7 +582,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:lineSpacingMultiplier="1.3"
-                    android:text="迹行 1.0 · 专注路线模拟的独立重构版。\n\n原理：通过 Android 模拟位置接口向系统提供连续的位置、速度、朝向与精度数据，底层思路参考 GoGoGo 开源项目，路线引擎、界面与交互均为独立实现。\n\n坐标系：地图显示使用 BD09；注入系统的定位输出为 WGS84，内部自动转换。\n\n提示：部分第三方应用可能过滤模拟定位或采用自身网络定位策略，模拟效果以目标应用实际表现为准。"
+                    android:text="迹行 1.0.2 · 专注路线模拟的独立重构版。\n\n原理：通过 Android 模拟位置接口向系统提供连续的位置、速度、朝向与精度数据，底层思路参考 GoGoGo 开源项目，路线引擎、界面与交互均为独立实现。\n\n坐标系：地图显示使用 BD09；注入系统的定位输出为 WGS84，内部自动转换。\n\n提示：部分第三方应用可能过滤模拟定位或采用自身网络定位策略，模拟效果以目标应用实际表现为准。"
                     android:textColor="@color/text_secondary"
                     android:textSize="12.5sp" />
             </LinearLayout>

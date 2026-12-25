@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -47,6 +48,9 @@ public class MockLocationService extends Service {
     public static final String ACTION_START_FIXED = "com.trailgo.app.action.START_FIXED";
     public static final String ACTION_SET_FIXED = "com.trailgo.app.action.SET_FIXED";
     public static final String ACTION_STOP = "com.trailgo.app.action.STOP";
+    public static final String ACTION_PAUSE = "com.trailgo.app.action.PAUSE";
+    public static final String ACTION_RESUME = "com.trailgo.app.action.RESUME";
+    public static final String ACTION_UPDATE_PARAMS = "com.trailgo.app.action.UPDATE_PARAMS";
     public static final String ACTION_CLEAN_PROVIDERS = "com.trailgo.app.action.CLEAN_PROVIDERS";
 
     public static final String ACTION_STATE = "com.trailgo.app.action.STATE";
@@ -63,7 +67,7 @@ public class MockLocationService extends Service {
     public static final String EXTRA_ALT = "alt";
 
     // 广播附带字段
-    public static final String B_STATE = "state";           // 0=无模拟 1=定点 2=路线运行中 3=路线已完成(保持终点)
+    public static final String B_STATE = "state";           // 0=无模拟 1=定点 2=路线运行中 3=路线已完成(保持终点) 4=已暂停(保持当前位置)
     public static final String B_LAT = "lat";
     public static final String B_LNG = "lng";
     public static final String B_BEARING = "bearing";
@@ -79,6 +83,7 @@ public class MockLocationService extends Service {
     public static final int STATE_FIXED = 1;
     public static final int STATE_ROUTE = 2;
     public static final int STATE_FINISHED_HOLD = 3;
+    public static final int STATE_PAUSED = 4;
 
     private static final String CHANNEL_ID = "trailgo_sim_channel";
     private static final int NOTIF_ID = 1001;
@@ -90,6 +95,7 @@ public class MockLocationService extends Service {
     private Handler mHandler;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private boolean mDestroyed = false;
+    private PowerManager.WakeLock mWakeLock;
 
     // 模拟参数
     private int mState = STATE_NONE;
@@ -145,6 +151,30 @@ public class MockLocationService extends Service {
         return mCurLng;
     }
 
+    public int getRunMode() {
+        return mRouteMode;
+    }
+
+    public double getTraveledM() {
+        return mTraveled;
+    }
+
+    public double getTargetM() {
+        return mTarget;
+    }
+
+    public double getLapsDone() {
+        return mLaps;
+    }
+
+    public long getElapsedMs() {
+        return mElapsedMs;
+    }
+
+    public double getSpeedMps() {
+        return mCurSpeed;
+    }
+
     private final Runnable mTick = new Runnable() {
         @Override
         public void run() {
@@ -168,15 +198,35 @@ public class MockLocationService extends Service {
                         // 完成目标后保持在终点精确坐标，不跳回起点也不跳回真实位置
                         mState = STATE_FINISHED_HOLD;
                         mCurSpeed = 0.0;
-                        mRouteSim = null;
                         updateNotification(true);
                         sendStateBroadcast();
+                        releaseWakeLock();
                     }
                 } else if (mState == STATE_FIXED) {
                     tickFixed(dt);
-                } else if (mState == STATE_FINISHED_HOLD) {
+                } else if (mState == STATE_PAUSED && mRouteSim != null) {
+                    // 暂停：不推进模拟器，位置、里程、已用时间全部冻结在当前值
+                    RouteSimulator.Result r = mRouteSim.current();
+                    r.speedMps = 0.0;
                     mCurSpeed = 0.0;
-                    mCurBearing += 0.0f;
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (nowMs - mLastBroadcastMs >= 500) {
+                        mLastBroadcastMs = nowMs;
+                        sendProgressBroadcast(r);
+                    }
+                    if (nowMs - mLastNotifMs >= 1000) {
+                        mLastNotifMs = nowMs;
+                        updateNotification(false);
+                    }
+                } else if (mState == STATE_FINISHED_HOLD && mRouteSim != null) {
+                    mCurSpeed = 0.0;
+                    RouteSimulator.Result r = mRouteSim.current();
+                    r.speedMps = 0.0;
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (nowMs - mLastBroadcastMs >= 1000) {
+                        mLastBroadcastMs = nowMs;
+                        sendProgressBroadcast(r);
+                    }
                 }
                 injectLocations();
 
@@ -188,6 +238,9 @@ public class MockLocationService extends Service {
                             mState, mCurLat, mCurLng, mCurSpeed, mCurBearing, mTraveled));
                 }
                 int interval = getIntervalMs();
+                if (mState == STATE_PAUSED || mState == STATE_FINISHED_HOLD) {
+                    interval = Math.max(500, interval);
+                }
                 mHandler.postDelayed(this, interval);
             } catch (Exception e) {
                 mHandler.postDelayed(this, getIntervalMs());
@@ -206,7 +259,7 @@ public class MockLocationService extends Service {
         mRouteLen = r.routeLengthM;
         mElapsedMs = r.elapsedMs;
 
-        if (r.finished) {
+        if (r.finished && mState == STATE_ROUTE) {
             mState = STATE_FINISHED_HOLD;
         }
 
@@ -257,11 +310,37 @@ public class MockLocationService extends Service {
     private int getIntervalMs() {
         try {
             String s = PreferenceManager.getDefaultSharedPreferences(this)
-                    .getString("setting_update_ms", "200");
+                    .getString("setting_update_ms", "50");
             int v = Integer.parseInt(s);
-            return Math.max(100, Math.min(2000, v));
+            return Math.max(10, Math.min(500, v));
         } catch (Exception e) {
-            return 200;
+            return 50;
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (mWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm == null) {
+                    return;
+                }
+                mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrailGo:MockLocation");
+                mWakeLock.setReferenceCounted(false);
+            }
+            if (!mWakeLock.isHeld()) {
+                mWakeLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (mWakeLock != null && mWakeLock.isHeld()) {
+                mWakeLock.release();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -314,6 +393,18 @@ public class MockLocationService extends Service {
             ShizukuHelper.removeResidualMockProviders(null);
             return START_NOT_STICKY;
         }
+        if (ACTION_PAUSE.equals(action)) {
+            pauseRoute();
+            return START_STICKY;
+        }
+        if (ACTION_RESUME.equals(action)) {
+            resumeRoute(intent);
+            return START_STICKY;
+        }
+        if (ACTION_UPDATE_PARAMS.equals(action)) {
+            updateRouteParams(intent);
+            return START_STICKY;
+        }
         if (ACTION_START_FIXED.equals(action)) {
             startFixed(intent);
             return START_STICKY;
@@ -324,6 +415,7 @@ public class MockLocationService extends Service {
             mCurLat = mBaseFixedLat;
             mCurLng = mBaseFixedLng;
             mJoySpeed = 0;
+            acquireWakeLock();
             mHandler.removeCallbacks(mTick);
             mLastTickNs = SystemClock.elapsedRealtimeNanos();
             mHandler.post(mTick);
@@ -398,7 +490,8 @@ public class MockLocationService extends Service {
             mLastNotifMs = 0;
             mLastLogMs = 0;
             XLog.i("SIMSTART mode=" + mode + " targetM=" + targetM + " speed=" + baseSpeed
-                    + " trackLen=" + track.lengthM() + " closed=" + track.isClosed());
+                    + " trackLen=" + track.lengthM() + " closed=" + track.isClosed()
+                    + " intervalMs=" + getIntervalMs());
 
             // 路线模式不显示摇杆，避免干扰自动行走
             if (mJoystick != null) {
@@ -417,9 +510,101 @@ public class MockLocationService extends Service {
     }
 
     private void restartTicker() {
+        acquireWakeLock();
         mHandler.removeCallbacks(mTick);
         mLastTickNs = SystemClock.elapsedRealtimeNanos();
         mHandler.post(mTick);
+    }
+
+    private void pauseRoute() {
+        if (mState != STATE_ROUTE || mRouteSim == null) {
+            return;
+        }
+        mState = STATE_PAUSED;
+        mCurSpeed = 0.0;
+        mLastBroadcastMs = 0;
+        mLastNotifMs = 0;
+        releaseWakeLock();
+        XLog.i(String.format(java.util.Locale.US,
+                "SIMPAUSE traveled=%.1f lat=%.7f lng=%.7f", mTraveled, mCurLat, mCurLng));
+        injectLocations();
+        updateNotification(false);
+        sendStateBroadcast();
+        sendProgressBroadcast(mRouteSim.current());
+    }
+
+    private void resumeRoute(Intent intent) {
+        if (mRouteSim == null || (mState != STATE_PAUSED && mState != STATE_FINISHED_HOLD)) {
+            return;
+        }
+        applyParamsFromIntent(intent);
+        RouteSimulator.Result cur = mRouteSim.current();
+        if (cur.finished) {
+            mState = STATE_FINISHED_HOLD;
+            mCurSpeed = 0.0;
+            updateNotification(true);
+            sendStateBroadcast();
+            sendProgressBroadcast(cur);
+            return;
+        }
+        mState = STATE_ROUTE;
+        mFinishBroadcastSent = false;
+        mLastBroadcastMs = 0;
+        mLastNotifMs = 0;
+        mLastLogMs = 0;
+        XLog.i(String.format(java.util.Locale.US,
+                "SIMRESUME traveled=%.1f targetM=%.1f speed=%.2f lat=%.7f lng=%.7f",
+                mTraveled, mRouteSim.getTargetM(), mRouteSim.getBaseSpeed(), mCurLat, mCurLng));
+        restartTicker();
+        injectLocations();
+        updateNotification(false);
+        sendStateBroadcast();
+        sendProgressBroadcast(mRouteSim.current());
+    }
+
+    private void updateRouteParams(Intent intent) {
+        if (mRouteSim == null || (mState != STATE_PAUSED && mState != STATE_FINISHED_HOLD)) {
+            return;
+        }
+        applyParamsFromIntent(intent);
+        RouteSimulator.Result cur = mRouteSim.current();
+        cur.speedMps = 0.0;
+        mCurSpeed = 0.0;
+        applyRouteResult(cur);
+        mLastNotifMs = 0;
+        updateNotification(mState == STATE_FINISHED_HOLD);
+        XLog.i(String.format(java.util.Locale.US,
+                "SIMPARAMS targetM=%.1f speed=%.2f paceJitter=%.3f routeJitter=%.2f traveled=%.1f finished=%s",
+                mRouteSim.getTargetM(), mRouteSim.getBaseSpeed(), mRouteSim.getPaceJitter(),
+                mRouteSim.getRouteJitter(), mTraveled, mRouteSim.isFinished()));
+        sendStateBroadcast();
+        sendProgressBroadcast(cur);
+    }
+
+    private void applyParamsFromIntent(Intent intent) {
+        if (mRouteSim == null || intent == null) {
+            return;
+        }
+        double targetM = intent.hasExtra(EXTRA_TARGET_M)
+                ? intent.getDoubleExtra(EXTRA_TARGET_M, mRouteSim.getTargetM()) : mRouteSim.getTargetM();
+        double speed = intent.hasExtra(EXTRA_BASE_SPEED)
+                ? intent.getDoubleExtra(EXTRA_BASE_SPEED, mRouteSim.getBaseSpeed()) : mRouteSim.getBaseSpeed();
+        double paceJitter = intent.hasExtra(EXTRA_PACE_JITTER)
+                ? intent.getDoubleExtra(EXTRA_PACE_JITTER, mRouteSim.getPaceJitter()) : mRouteSim.getPaceJitter();
+        double routeJitter = intent.hasExtra(EXTRA_ROUTE_JITTER)
+                ? intent.getDoubleExtra(EXTRA_ROUTE_JITTER, mRouteSim.getRouteJitter()) : mRouteSim.getRouteJitter();
+        if (targetM < 0 || targetM > 1000000.0) {
+            targetM = mRouteSim.getTargetM();
+        }
+        if (speed < 0.05) {
+            speed = mRouteSim.getBaseSpeed();
+        }
+        mRouteSim.updateParameters(targetM, speed, Math.max(0.0, paceJitter), Math.max(0.0, routeJitter));
+        RouteSimulator.Result cur = mRouteSim.current();
+        mTarget = cur.targetM;
+        mTraveled = cur.traveledM;
+        mRouteLen = cur.routeLengthM;
+        mLaps = cur.lapsDone;
     }
 
     public void setFixedPoint(double latWgs, double lngWgs) {
@@ -546,8 +731,8 @@ public class MockLocationService extends Service {
             gps.setAltitude(mCurAlt);
             gps.setBearing(mCurBearing);
             gps.setSpeed((float) mCurSpeed);
-            // 真实 GPS 精度在 2.5~5m 波动，比恒为 1m 更像真实设备
-            gps.setAccuracy((float) (3.2 + 1.1 * Math.sin(t * 0.23)));
+            // 精度贴近原版影梭的高精度输出（约 1.0~1.4m），避免运动类 App 把点当噪声过滤
+            gps.setAccuracy((float) (1.0 + 0.4 * (0.5 + 0.5 * Math.sin(t * 0.23))));
             gps.setTime(nowMs);
             gps.setElapsedRealtimeNanos(elapsedNs);
             Bundle extras = new Bundle();
@@ -561,7 +746,7 @@ public class MockLocationService extends Service {
             net.setAltitude(mCurAlt);
             net.setBearing(mCurBearing);
             net.setSpeed((float) mCurSpeed);
-            net.setAccuracy(12.0f);
+            net.setAccuracy((float) (2.0 + 0.6 * (0.5 + 0.5 * Math.sin(t * 0.17))));
             net.setTime(nowMs);
             net.setElapsedRealtimeNanos(elapsedNs);
             mLocManager.setTestProviderLocation(LocationManager.NETWORK_PROVIDER, net);
@@ -574,6 +759,7 @@ public class MockLocationService extends Service {
         mState = STATE_NONE;
         mRouteSim = null;
         mJoySpeed = 0;
+        releaseWakeLock();
         if (mHandler != null) {
             mHandler.removeCallbacks(mTick);
         }
@@ -610,13 +796,13 @@ public class MockLocationService extends Service {
     private void sendProgressBroadcast(RouteSimulator.Result r) {
         Intent i = new Intent(ACTION_PROGRESS);
         i.setPackage(getPackageName());
-        i.putExtra(B_STATE, r.finished ? STATE_FINISHED_HOLD : STATE_ROUTE);
+        i.putExtra(B_STATE, mState);
         i.putExtra(B_LAT, r.lat);
         i.putExtra(B_LNG, r.lng);
         i.putExtra(B_BEARING, (float) r.bearingDeg);
         i.putExtra(B_TRAVELED, r.traveledM);
         i.putExtra(B_TARGET, r.targetM);
-        i.putExtra(B_SPEED, r.speedMps);
+        i.putExtra(B_SPEED, (mState == STATE_PAUSED || mState == STATE_FINISHED_HOLD) ? 0.0 : r.speedMps);
         i.putExtra(B_ELAPSED, r.elapsedMs);
         i.putExtra(B_LAPS, r.lapsDone);
         i.putExtra(B_ROUTE_LEN, r.routeLengthM);
@@ -635,19 +821,24 @@ public class MockLocationService extends Service {
     }
 
     private void updateNotification(boolean finished) {
-        String title = finished ? "路线模拟已完成" : modeLabel();
+        String title;
         String text;
         if (mState == STATE_FIXED) {
             title = "定点模拟中";
             text = String.format(java.util.Locale.US, "当前位置 %.5f, %.5f", mCurLat, mCurLng);
+        } else if (mState == STATE_PAUSED) {
+            title = "路线模拟已暂停";
+            text = String.format(java.util.Locale.US,
+                    "已走 %.2f km · 位置保持在当前点，点继续或彻底退出", mTraveled / 1000.0);
+        } else if (finished || mState == STATE_FINISHED_HOLD) {
+            title = "路线模拟已完成";
+            text = String.format(java.util.Locale.US,
+                    "已走 %.2f km，保持在终点 · 彻底退出可恢复真实定位", mTraveled / 1000.0);
         } else {
+            title = modeLabel();
             String dist = String.format(java.util.Locale.US, "%.2f", mTraveled / 1000.0);
             String tgt = mTarget > 0 ? String.format(java.util.Locale.US, "%.2f km", mTarget / 1000.0) : "不限";
-            if (finished) {
-                text = "已走 " + dist + " km，保持在终点 · 点击停止恢复真实定位";
-            } else {
-                text = dist + " / " + tgt + " · " + formatPace(mCurSpeed);
-            }
+            text = dist + " / " + tgt + " · " + formatPace(mCurSpeed);
         }
         Notification n = buildNotification(title, text);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -678,18 +869,29 @@ public class MockLocationService extends Service {
         openApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent piOpen = PendingIntent.getActivity(this, 0, openApp, PendingIntent.FLAG_IMMUTABLE);
 
-        Intent stopIntent = new Intent(this, MockLocationService.class);
-        stopIntent.setAction(ACTION_STOP);
-        PendingIntent piStop = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE);
-
         NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(com.zcshou.gogogo.R.drawable.ic_notification)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setOnlyAlertOnce(true)
                 .setOngoing(mState != STATE_NONE)
-                .setContentIntent(piOpen)
-                .addAction(0, "停止模拟", piStop);
+                .setContentIntent(piOpen);
+
+        if (mState == STATE_ROUTE || mState == STATE_PAUSED || mState == STATE_FINISHED_HOLD) {
+            boolean running = mState == STATE_ROUTE;
+            Intent toggleIntent = new Intent(this, MockLocationService.class);
+            toggleIntent.setAction(running ? ACTION_PAUSE : ACTION_RESUME);
+            PendingIntent piToggle = PendingIntent.getService(this, 2, toggleIntent,
+                    PendingIntent.FLAG_IMMUTABLE);
+            b.addAction(0, running ? "暂停模拟" : "继续模拟", piToggle);
+        }
+        if (mState != STATE_NONE) {
+            Intent stopIntent = new Intent(this, MockLocationService.class);
+            stopIntent.setAction(ACTION_STOP);
+            PendingIntent piStop = PendingIntent.getService(this, 1, stopIntent,
+                    PendingIntent.FLAG_IMMUTABLE);
+            b.addAction(0, "彻底退出", piStop);
+        }
         return b.build();
     }
 
@@ -714,6 +916,7 @@ public class MockLocationService extends Service {
     public void onDestroy() {
         mDestroyed = true;
         mState = STATE_NONE;
+        releaseWakeLock();
         if (mHandler != null) {
             mHandler.removeCallbacks(mTick);
         }

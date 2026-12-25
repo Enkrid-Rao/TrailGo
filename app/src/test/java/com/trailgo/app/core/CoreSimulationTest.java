@@ -172,4 +172,78 @@ public class CoreSimulationTest {
             assertEquals(path.get(i).lng, parsed.get(i).lng, 1e-6);
         }
     }
+
+    @Test
+    public void pauseThenUpdateParamsThenResumeKeepsPositionContinuous() {
+        Track t = Track.fromControlCurve(zigzagControl(), true);
+        RouteSimulator sim = new RouteSimulator(t, RouteSimulator.MODE_LOOP,
+                1000.0, 2.0, 0.0, 0.0, 11L);
+        RouteSimulator.Result prev = sim.current();
+        for (int i = 0; i < 200; i++) {
+            prev = sim.advance(0.1);
+        }
+        assertTrue(prev.traveledM > 10.0);
+
+        // 暂停期间服务不调用 advance：位置、里程、时间完全冻结
+        for (int i = 0; i < 30; i++) {
+            RouteSimulator.Result held = sim.current();
+            assertEquals(prev.lat, held.lat, 1e-12);
+            assertEquals(prev.lng, held.lng, 1e-12);
+            assertEquals(prev.traveledM, held.traveledM, 1e-9);
+            assertEquals(prev.elapsedMs, held.elapsedMs);
+        }
+
+        // 暂停中修改速度、配速抖动、目标与横向抖动：当前位置不变
+        sim.updateParameters(1500.0, 3.3, 0.12, 3.0);
+        RouteSimulator.Result afterUpdate = sim.current();
+        assertEquals(prev.lat, afterUpdate.lat, 1e-12);
+        assertEquals(prev.lng, afterUpdate.lng, 1e-12);
+        assertEquals(prev.traveledM, afterUpdate.traveledM, 1e-9);
+        assertEquals(1500.0, afterUpdate.targetM, 1e-9);
+
+        // 继续：第一步位移受新速度与平滑横向抖动约束，绝不瞬移；随后达到新目标
+        RouteSimulator.Result last = afterUpdate;
+        double maxStep = 0.0;
+        while (!last.finished) {
+            RouteSimulator.Result cur = sim.advance(0.1);
+            double step = GeoMath.distanceMeters(last.lat, last.lng, cur.lat, cur.lng);
+            maxStep = Math.max(maxStep, step);
+            assertTrue("resume teleport step=" + step, step < 3.3 * 0.1 * 3.0 + 0.5);
+            last = cur;
+        }
+        assertEquals(1500.0, last.traveledM, 0.01);
+        System.out.println("Pause/update/resume OK maxStep=" + maxStep);
+    }
+
+    @Test
+    public void finishedHoldCanContinueWhenTargetRaisedWithoutTeleport() {
+        Track t = Track.stadiumLoop(34.3730, 108.9070, 400.0);
+        RouteSimulator sim = new RouteSimulator(t, RouteSimulator.MODE_LOOP,
+                100.0, 2.0, 0.0, 0.0, 3L);
+        RouteSimulator.Result r = sim.current();
+        while (!r.finished) {
+            r = sim.advance(0.1);
+        }
+        assertEquals(100.0, r.traveledM, 0.01);
+        for (int i = 0; i < 10; i++) {
+            RouteSimulator.Result held = sim.advance(0.2);
+            assertEquals(r.lat, held.lat, 1e-12);
+            assertEquals(r.lng, held.lng, 1e-12);
+        }
+
+        sim.updateParameters(200.0, 3.3, 0.0, 0.0);
+        RouteSimulator.Result cont = sim.current();
+        assertEquals(r.lat, cont.lat, 1e-12);
+        assertEquals(r.lng, cont.lng, 1e-12);
+        assertFalse(sim.isFinished());
+
+        RouteSimulator.Result last = cont;
+        while (!last.finished) {
+            RouteSimulator.Result cur = sim.advance(0.1);
+            double step = GeoMath.distanceMeters(last.lat, last.lng, cur.lat, cur.lng);
+            assertTrue("continue teleport step=" + step, step < 3.3 * 0.1 * 3.0 + 0.5);
+            last = cur;
+        }
+        assertEquals(200.0, last.traveledM, 0.01);
+    }
 }
